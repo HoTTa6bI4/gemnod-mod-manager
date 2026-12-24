@@ -2,7 +2,7 @@ import src.scripts.mods_manager
 from PyQt6 import QtGui
 from PyQt6.QtWidgets import *
 from PyQt6.QtCore import *
-from src.scripts.mods_manager import ModManager, Progress
+from src.scripts.mods_manager import *
 from functools import wraps
 
 
@@ -36,10 +36,9 @@ class ComboBoxDelegate(QStyledItemDelegate):
         resulting_height = max(cell_height, editor_recommended_height)
         size = option.rect.size()
         size.setHeight(resulting_height)
-        editor.setGeometry(QRect(option.rect.topLeft(
-
-        ) - QPoint(0, (resulting_height-editor_recommended_height)/2),
-                                 size))
+        editor.setGeometry(
+            QRect(option.rect.topLeft() - QPoint(0, int((resulting_height - editor_recommended_height) / 2)),
+                  size))
 
     def items(self):
         return self.factory()
@@ -51,7 +50,7 @@ class ComboBoxDelegate(QStyledItemDelegate):
 
 class VersionsDelegate(ComboBoxDelegate):
 
-    def __init__(self, mod: ModManager.SupportedMod, parent=None):
+    def __init__(self, mod: SupportedMod, parent=None):
         super().__init__(mod.getAllVersions, parent)
 
     def setEditorData(self, editor: QComboBox, index: QModelIndex):
@@ -72,15 +71,14 @@ class VersionsDelegate(ComboBoxDelegate):
 
 # Qt-compatiable ModManager
 class QModManager(QObject, ModManager):
-
     currentOperationProgressChanged = pyqtSignal(Progress, name='')
     currentOperationFinished = pyqtSignal(name='')
     currentOperationCanceled = pyqtSignal(name='')
     currentOperationFailed = pyqtSignal(Exception, name='')
 
-    def __init__(self, mod_db_url, parent=None):
+    def __init__(self, mod_db_url, mods_folder, parent=None):
         QObject.__init__(self, parent)
-        ModManager.__init__(self, mod_db_url)
+        ModManager.__init__(self, mod_db_url, mods_folder)
         self.cancel_current = False
 
     def cancelCurrentOperation(self):
@@ -88,10 +86,10 @@ class QModManager(QObject, ModManager):
 
     def progressSignalsDecorator(self, progress_generator):
 
-        @wraps(gen)
+        @wraps(progress_generator)
         def wrap(*args, **kwargs):
             try:
-                for progress in gen(*args, **kwargs):
+                for progress in progress_generator(*args, **kwargs):
                     if self.cancel_current:
                         self.cancel_current = False
                         self.currentOperationCanceled.emit()
@@ -106,3 +104,11 @@ class QModManager(QObject, ModManager):
         return wrap
 
 
+"""    @progressSignalsDecorator(ModManager.SupportedMod.install)
+    def install(self, mod):
+        pass"""
+
+if __name__ == "__main__":
+    manager = QModManager("http://localhost:8080/Gems.xml", "C:/Users/ashtents/HTTP Server/Temporary")
+    """for _ in manager.install(""):
+        print(_)"""

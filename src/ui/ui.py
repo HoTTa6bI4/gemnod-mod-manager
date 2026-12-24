@@ -8,6 +8,8 @@ from math import pi as PI, sin, cos
 from enum import Enum
 from typing import Dict, Optional
 
+from qt_mods_manager import ComboBoxDelegate, VersionsDelegate
+
 
 def qssFromFile(path):
     qss_file = QFile(path)
@@ -318,6 +320,11 @@ class GemnodModManager(object):
 
         self.modsTable.setColumnCount(3)
         self.modsTable.setRowCount(4)
+
+        version_items = ["1.0.0", "0.1.6", "-"]  # пример
+        delegate = ComboBoxDelegate(lambda: version_items, self.modsTable)
+        self.modsTable.setItemDelegateForColumn(1, delegate)
+
         for i in range(4):
             self.modsTable.setVerticalHeaderItem(i, QTableWidgetItem())
             for j in range(3):
