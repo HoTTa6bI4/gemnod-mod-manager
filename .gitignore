@@ -1,7 +1,10 @@
 # Ignore PyCharm project settings
+.vs/
 .idea/
 /index/
 **/__pycache__/
 #/textures/
 /raw_textures/
 #/fonts/
+#/ui/
+/src/generated/
