@@ -425,7 +425,8 @@ class ModManager:
     # Currently, XML is enough
     def parseModDB(self):
         try:
-            response = requests.get(self.url, timeout=10, allow_redirects=False)
+            CA_FILE = str(Path(__file__).resolve().with_name("ca.pem"))
+            response = requests.get(self.url, verify=CA_FILE, timeout=10, allow_redirects=False)
         except requests.RequestException as err:
             print(f"Mods DB request failed: {err}")
             raise ManagementError(DB_CONNECTION_ERROR) from err

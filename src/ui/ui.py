@@ -1,15 +1,23 @@
 # -*- coding: utf-8 -*-
-from PyQt6 import QtGui
-from PyQt6.QtWidgets import *
-from PyQt6.QtCore import *
+import os
+from enum import Enum
+from math import pi as PI, sin, cos
+from typing import Dict, Optional
+from pathlib import Path
+
 import src.generated.fonts_rcc
 import src.generated.textures_rcc
-from math import pi as PI, sin, cos
-from enum import Enum
-from typing import Dict, Optional
-import os
+
+from PyQt6 import QtGui
+from PyQt6.QtCore import *
+from PyQt6.QtWidgets import *
 
 from src.ui.qt_mods_manager import QModManager, ModsTableModel, VersionsDelegate, ModRole
+
+import sys
+from pathlib import Path
+
+ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[2]))
 
 
 def qssFromFile(path):
@@ -236,7 +244,7 @@ class GemnodWidget(AzureGroupBox):
         self.filtersBox.setTitle("AdvMap objects filters")
         self.filtersBox.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         self.filtersBox.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Expanding)
-        self.setStyleSheet(qssFromFile("../../heroes-gemnod-section.qss"))
+        self.setStyleSheet(qssFromFile(str(ROOT / "heroes-gemnod-section.qss")))
 
         self.mapBrowser.pathChanged.connect(lambda s: self.messageToLog("Map chosen: " + s))
 
@@ -255,7 +263,49 @@ class GemnodWidget(AzureGroupBox):
         self.log.append(f"> {message}")
 
 
-MODS_DB_URL = "http://localhost:8080/Gems.xml"
+MODS_DB_URL = "https://202.71.13.177:8080/modsDB.xml"
+
+
+class ProgressWindow(QDialog):
+    """Progress of a background operation. Closing it only asks to cancel."""
+
+    canceled = pyqtSignal()
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setWindowTitle("Please wait")
+        self.setWindowModality(Qt.WindowModality.WindowModal)
+        self.label = QLabel(self)
+        self.bar = QProgressBar(self)
+        cancel = QPushButton("Cancel", self)
+        cancel.setAutoDefault(False)
+        cancel.clicked.connect(self.reject)
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.label)
+        layout.addWidget(self.bar)
+        layout.addWidget(cancel, alignment=Qt.AlignmentFlag.AlignRight)
+        self.setFixedSize(360, self.sizeHint().height())
+        # short operations finish before the window appears
+        self.delay = QTimer(self, singleShot=True, interval=300)
+        self.delay.timeout.connect(self.show)
+
+    def setBusy(self, busy):
+        if busy:
+            self.label.setText("Working...")
+            self.bar.setValue(0)
+            self.delay.start()
+        else:
+            self.delay.stop()
+            self.hide()
+
+    def setProgress(self, progress):
+        self.label.setText(progress.desc)
+        self.bar.setValue(int(progress.percent()))
+
+    def reject(self):
+        # Esc, the close button and Cancel: the window hides when the operation stops
+        self.label.setText("Canceling...")
+        self.canceled.emit()
 
 
 class GemnodModManager(object):
@@ -334,7 +384,12 @@ class GemnodModManager(object):
         self.modsTable.verticalHeader().setVisible(False)
         self.modsTable.verticalHeader().setStretchLastSection(False)
         self.modsTable.horizontalHeader().setVisible(True)
-        self.modsTable.horizontalHeader().setStretchLastSection(True)
+        header = self.modsTable.horizontalHeader()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for column in (1, 2):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
+            self.modsTable.setColumnWidth(column, 180)
         self.modsTable.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
     def setupModsJogDial(self):
@@ -404,6 +459,23 @@ class GemnodModManager(object):
     def setModsFolder(self, path):
         if os.path.isdir(path) and not self.manager.busy:
             self.manager.setModsFolder(path)
+            self.settings.setValue("game_folder", path)
+
+    def restoreModsFolder(self):
+        path = self.settings.value("game_folder", "", type=str)
+        if os.path.isdir(path):
+            # textChanged passes it on to every subscriber of pathChanged
+            self.gameRootBrowser.pathEdit.setText(path)
+            self.gameRootBrowser.browseDialog.setDirectory(path)
+
+    def setupToolTips(self):
+        for button, text in ((self.downloadInstallButton, "Download and install the selected version"),
+                             (self.uninstallButton, "Uninstall the mod"),
+                             (self.updateModButton, "Update to the latest version"),
+                             (self.enableModButton, "Enable the mod"),
+                             (self.disableModButton, "Disable the mod"),
+                             (self.modInfoButton, "Open the mod's home page")):
+            button.setToolTip(text)
 
     def onBusyChanged(self, busy):
         # a folder may have been chosen while an operation was running
@@ -418,6 +490,10 @@ class GemnodModManager(object):
 
     def setupConnections(self):
         manager = self.manager
+        self.progressWindow = ProgressWindow(self.parent)
+        manager.busyChanged.connect(self.progressWindow.setBusy)
+        manager.progressChanged.connect(self.progressWindow.setProgress)
+        self.progressWindow.canceled.connect(manager.cancel)
         self.downloadInstallButton.clicked.connect(
             lambda: manager.install(self.selectedMod(), self.modsModel.chosenVersion(self.selectedMod())))
         self.updateModButton.clicked.connect(lambda: manager.update(self.selectedMod()))
@@ -477,9 +553,14 @@ class GemnodModManager(object):
         self.parent.setStatusBar(self.statusbar)
         self.parent.setWindowIcon(QtGui.QIcon("../../textures/Icon.ico"))
 
-        self.parent.setStyleSheet(qssFromFile("../../heroes-main.qss"))
+        self.parent.setStyleSheet(qssFromFile(str(ROOT / "heroes-main.qss")))
         self.retranslateUi()
         self.setupConnections()
+        self.setupToolTips()
+        # %APPDATA%/GEMNOD.ModManager/settings.ini on Windows
+        self.settings = QSettings(QSettings.Format.IniFormat, QSettings.Scope.UserScope,
+                                  "GEMNOD.ModManager", "settings")
+        self.restoreModsFolder()
         self.updateButtons()
         self.manager.load()
         if not self.manager.game_mods_folder:
