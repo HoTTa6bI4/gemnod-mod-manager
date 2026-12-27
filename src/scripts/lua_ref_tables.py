@@ -241,8 +241,14 @@ class TypesRefTablesParser:
 
 if __name__ == "__main__":
 
+    import os
+
+    print("Current working directory:", os.getcwd())
+    print("Script location:", os.path.dirname(os.path.abspath(__file__)))
+    print("Full path:", os.path.abspath(os.path.join("../generated/lua-libs/")))
+
     try:
-        my_inspc = HeroesVFileInspector("D:\\Nival Interactive\\Heroes of Might and Magic V - Tribes of the East\\",
+        my_inspc = HeroesVFileInspector("C:\\Games\\Nival Interactive\\HoMM V - ToE - MapDev",
                                         hold_mode=True)
         my_inspc.updateIndexes()
 
@@ -255,15 +261,21 @@ if __name__ == "__main__":
                 '--'
             ] + script + ['\n', '__end_import()']
 
+        def makeOldIDSupport(script_lines):
+            return list(map(lambda s: s.replace("CREATURE_", "", -1), script_lines))
+
         for table_name, lua_contents, ids_contents in \
                 my_lua_tables_creator.iterparse(
                     script_handler=addImportInfo([]),
                     table_names_filter=lambda s: True if ('Creatures' in s) else False
                 ):
-            ids_filename = table_name.replace('.xdb', '.ids.lua').lower()
-            ref_table_filename = table_name.replace('.xdb', '.lua').lower()
-            with open(os.path.join('../generated/lua-libs/', ref_table_filename), 'w+') as lua_lib, \
-                    open(os.path.join('../generated/lua-libs/', ids_filename),
+            lua_contents = makeOldIDSupport(lua_contents)
+            ids_contents = makeOldIDSupport(ids_contents)
+            ids_filename = str(table_name.replace('.xdb', '.ids.lua').lower())
+            ref_table_filename = str(table_name.replace('.xdb', '.lua').lower())
+            os.makedirs("./src/generated/lua-libs/", exist_ok=True)
+            with open(os.path.join("src/generated/lua-libs/", ref_table_filename), 'w+') as lua_lib, \
+                    open(os.path.join('src/generated/lua-libs/', ids_filename),
                          'w+') as ids_lib:
                 lua_lib.write('\n'.join(lua_contents))
                 ids_lib.write('\n'.join(ids_contents))

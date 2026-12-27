@@ -7,6 +7,9 @@ import src.generated.textures_rcc
 from math import pi as PI, sin, cos
 from enum import Enum
 from typing import Dict, Optional
+import os
+
+from src.ui.qt_mods_manager import QModManager, ModsTableModel, VersionsDelegate, ModRole
 
 
 def qssFromFile(path):
@@ -252,6 +255,9 @@ class GemnodWidget(AzureGroupBox):
         self.log.append(f"> {message}")
 
 
+MODS_DB_URL = "http://localhost:8080/Gems.xml"
+
+
 class GemnodModManager(object):
 
     def __init__(self, window):
@@ -274,7 +280,11 @@ class GemnodModManager(object):
         self.modsAndJogDialSplitter = QSplitter(self.modsContainer)
 
         # Main table of managed mods and components
-        self.modsTable = QTableWidget(self.modsAndJogDialSplitter)
+        self.manager = QModManager(MODS_DB_URL, parent=window)
+        self.modsModel = ModsTableModel(self.manager, window)
+        self.modsProxy = QSortFilterProxyModel(window)
+        self.modsProxy.setSourceModel(self.modsModel)
+        self.modsTable = QTableView(self.modsAndJogDialSplitter)
 
         # Jog dial for operations on mods from table
         self.jogDialContainer = QWidget(self.modsAndJogDialSplitter)
@@ -296,8 +306,8 @@ class GemnodModManager(object):
 
         self.gemnodSection = GemnodWidget(self.sectionsSplitter)
 
-        self.menubar = QMenuBar(MainWindow)
-        self.statusbar = QStatusBar(MainWindow)
+        self.menubar = QMenuBar(window)
+        self.statusbar = QStatusBar(window)
 
     def setupGameRootBrowser(self):
         # Setup area of browsing game folder
@@ -316,13 +326,10 @@ class GemnodModManager(object):
         self.modsTable.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.modsTable.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
 
-        self.modsTable.setColumnCount(3)
-        self.modsTable.setRowCount(4)
-        for i in range(4):
-            self.modsTable.setVerticalHeaderItem(i, QTableWidgetItem())
-            for j in range(3):
-                self.modsTable.setHorizontalHeaderItem(j, QTableWidgetItem())
-                self.modsTable.setItem(i, j, QTableWidgetItem())
+        self.modsTable.setModel(self.modsProxy)
+        self.modsTable.setItemDelegateForColumn(1, VersionsDelegate(self.modsTable))
+        self.modsTable.setSortingEnabled(True)
+        self.modsTable.sortByColumn(0, Qt.SortOrder.AscendingOrder)
 
         self.modsTable.verticalHeader().setVisible(False)
         self.modsTable.verticalHeader().setStretchLastSection(False)
@@ -340,14 +347,12 @@ class GemnodModManager(object):
         self.downloadInstallButton.setObjectName('downloadInstall_button')
 
         self.uninstallButton.setObjectName('uninstall_button')
-        self.uninstallButton.hide()
 
         self.updateModButton.setObjectName('update_button')
 
         self.enableModButton.setObjectName('enable_button')
 
         self.disableModButton.setObjectName('disable_button')
-        self.disableModButton.hide()
 
         self.modInfoButton.setObjectName('info_button')
 
@@ -358,6 +363,10 @@ class GemnodModManager(object):
                                        self.enableModButton)
         self.modsJogDial.setSideButton(HexagonJogDial.HexagonVertex.right,
                                        self.modInfoButton)
+        self.modsJogDial.setSideButton(HexagonJogDial.HexagonVertex.bottomLeft,
+                                       self.uninstallButton)
+        self.modsJogDial.setSideButton(HexagonJogDial.HexagonVertex.bottomRight,
+                                       self.disableModButton)
 
     def setupModsSection(self):
         # Setup mods + buttons container
@@ -375,6 +384,63 @@ class GemnodModManager(object):
         # self.modsAndJogDialSplitter.setSizes([self.parent.width(), 220])
 
         self.jogDialContainer.setFixedWidth(220)  # self.modsJogDial.sizeHint().width())
+
+    def selectedMod(self):
+        rows = self.modsTable.selectionModel().selectedRows()
+        return rows[0].data(ModRole) if rows else None
+
+    def updateButtons(self):
+        mod = self.selectedMod()
+        ready = mod is not None and not self.manager.busy and bool(self.manager.game_mods_folder)
+        installed = mod.getInstalledVersion() if ready else None
+        chosen = self.modsModel.chosenVersion(mod) if ready else None
+        self.downloadInstallButton.setEnabled(chosen is not None and chosen is not installed)
+        self.updateModButton.setEnabled(installed is not None and installed is not mod.getLatestVersion())
+        self.uninstallButton.setEnabled(installed is not None)
+        self.enableModButton.setEnabled(installed is not None and not installed.isEnabled())
+        self.disableModButton.setEnabled(installed is not None and installed.isEnabled())
+        self.modInfoButton.setEnabled(mod is not None and bool(mod.home_page))
+
+    def setModsFolder(self, path):
+        if os.path.isdir(path) and not self.manager.busy:
+            self.manager.setModsFolder(path)
+
+    def onBusyChanged(self, busy):
+        # a folder may have been chosen while an operation was running
+        path = self.gameRootBrowser.getPath()
+        if not busy and path != self.manager.game_mods_folder:
+            self.setModsFolder(path)
+        self.updateButtons()
+
+    def showError(self, text):
+        self.statusbar.showMessage("Operation failed (F5 reloads the mods list)")
+        QMessageBox.warning(self.parent, "Error", text)
+
+    def setupConnections(self):
+        manager = self.manager
+        self.downloadInstallButton.clicked.connect(
+            lambda: manager.install(self.selectedMod(), self.modsModel.chosenVersion(self.selectedMod())))
+        self.updateModButton.clicked.connect(lambda: manager.update(self.selectedMod()))
+        self.uninstallButton.clicked.connect(lambda: manager.uninstall(self.selectedMod()))
+        self.enableModButton.clicked.connect(lambda: manager.enable(self.selectedMod()))
+        self.disableModButton.clicked.connect(lambda: manager.disable(self.selectedMod()))
+        self.modInfoButton.clicked.connect(
+            lambda: QtGui.QDesktopServices.openUrl(QUrl(self.selectedMod().home_page)))
+
+        self.modsTable.selectionModel().selectionChanged.connect(lambda *_: self.updateButtons())
+        self.modsModel.dataChanged.connect(lambda *_: self.updateButtons())
+        self.modsModel.modelReset.connect(self.updateButtons)
+
+        manager.busyChanged.connect(self.onBusyChanged)
+        manager.progressChanged.connect(
+            lambda p: self.statusbar.showMessage(f"{p.desc}: {p.percent():.0f}%"))
+        manager.failed.connect(self.showError)
+        reload = QtGui.QShortcut(QtGui.QKeySequence(Qt.Key.Key_F5), self.parent)
+        reload.activated.connect(manager.load)
+        self.gameRootBrowser.pathChanged.connect(self.setModsFolder)
+
+        cancel = QtGui.QShortcut(QtGui.QKeySequence(Qt.Key.Key_Escape), self.parent)
+        cancel.activated.connect(manager.cancel)
 
     def setupUi(self):
         # Setup Main Window
@@ -413,55 +479,17 @@ class GemnodModManager(object):
 
         self.parent.setStyleSheet(qssFromFile("../../heroes-main.qss"))
         self.retranslateUi()
-        # QMetaObject.connectSlotsByName(self.parent)
+        self.setupConnections()
+        self.updateButtons()
+        self.manager.load()
+        if not self.manager.game_mods_folder:
+            self.gameRootBrowser.pathEdit.setPlaceholderText("Choose the game folder to manage mods")
 
 
 
     def retranslateUi(self):
         _translate = QCoreApplication.translate
         self.parent.setWindowTitle("GEMNOD mod manager")
-        self.modsTable.setSortingEnabled(True)
-        item = self.modsTable.verticalHeaderItem(0)
-        item.setText("1")
-        item = self.modsTable.verticalHeaderItem(1)
-        item.setText("2")
-        item = self.modsTable.verticalHeaderItem(2)
-        item.setText("3")
-        item = self.modsTable.verticalHeaderItem(3)
-        item.setText("4")
-        item = self.modsTable.horizontalHeaderItem(0)
-        item.setText("Modpack")
-        item = self.modsTable.horizontalHeaderItem(1)
-        item.setText("Installed version")
-        item = self.modsTable.horizontalHeaderItem(2)
-        item.setText("Latest Version")
-        __sortingEnabled = self.modsTable.isSortingEnabled()
-        self.modsTable.setSortingEnabled(False)
-        item = self.modsTable.item(0, 0)
-        item.setText("GemOrange")
-        item = self.modsTable.item(0, 1)
-        item.setText("1.0.0")
-        item = self.modsTable.item(0, 2)
-        item.setText("1.0.0")
-        item = self.modsTable.item(1, 0)
-        item.setText("GemBlue")
-        item = self.modsTable.item(1, 1)
-        item.setText("-")
-        item = self.modsTable.item(1, 2)
-        item.setText("0.1.6")
-        item = self.modsTable.item(2, 0)
-        item.setText("ENOD")
-        item = self.modsTable.item(2, 1)
-        item.setText("0.1.0")
-        item = self.modsTable.item(2, 2)
-        item.setText("1.0.0")
-        item = self.modsTable.item(3, 0)
-        item.setText("Scratch")
-        item = self.modsTable.item(3, 1)
-        item.setText("-")
-        item = self.modsTable.item(3, 2)
-        item.setText("-")
-        self.modsTable.setSortingEnabled(__sortingEnabled)
 
 
 if __name__ == "__main__":
