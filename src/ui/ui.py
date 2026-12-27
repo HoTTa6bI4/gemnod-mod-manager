@@ -551,7 +551,7 @@ class GemnodModManager(object):
         self.parent.setCentralWidget(self.scrollArea)
         self.parent.setMenuBar(self.menubar)
         self.parent.setStatusBar(self.statusbar)
-        self.parent.setWindowIcon(QtGui.QIcon("../../textures/Icon.ico"))
+        self.parent.setWindowIcon(QtGui.QIcon(str(ROOT / "textures" / "Icon.ico")))
 
         self.parent.setStyleSheet(qssFromFile(str(ROOT / "heroes-main.qss")))
         self.retranslateUi()
