@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 import os
+from html import escape
 from enum import Enum
 from math import pi as PI, sin, cos
 from typing import Dict, Optional
@@ -263,13 +264,22 @@ class GemnodWidget(AzureGroupBox):
         self.log.append(f"> {message}")
 
 
+class SectionTabs(QTabWidget):
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setTabPosition(QTabWidget.TabPosition.West)
+        self.setObjectName("sectionTabs")
+
+
 class PreviewLabel(QWidget):
     """Picture scaled to the widget with its proportions kept. A QLabel cannot shrink its pixmap."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.pixmap = None
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        # Ignored: the preview may shrink, so the card does not force the window to scroll
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
 
     def setPixmap(self, pixmap):
         self.pixmap = pixmap
@@ -296,28 +306,70 @@ class ModCard(AzureGroupBox):
 
     def __init__(self, previews, parent=None):
         super().__init__(parent)
+
         self.previews = previews
         self.mod = None
         self.preview = PreviewLabel(self)
         self.byline = QLabel(self)
-        self.description = QTextBrowser(self)
-        layout = QVBoxLayout(self)
-        layout.addWidget(self.preview, 1)
-        layout.addWidget(self.byline)
-        layout.addWidget(self.description, 1)
-        previews.loaded.connect(lambda _: self.showMod(self.mod))
-        self.showMod(None)
+        self.description = QTextEdit(self)
 
-    def showMod(self, mod):
+        layout = QHBoxLayout(self)
+        info = QVBoxLayout()
+
+        self.byline.setTextFormat(Qt.TextFormat.RichText)
+        self.byline.setOpenExternalLinks(True)  # authors are clickable
+        self.byline.setWordWrap(True)
+
+        # plain text on the card: no frame, no selection, no text cursor
+        self.description.setReadOnly(True)
+        self.description.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
+        self.description.viewport().setCursor(Qt.CursorShape.ArrowCursor)
+        self.description.setFrameShape(QFrame.Shape.NoFrame)
+        self.description.setStyleSheet("QTextEdit { background: transparent; border: none; }")
+        self.description.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
+
+        info.addWidget(self.byline)  # authors and category
+        info.addWidget(self.description, 1)
+        layout.addWidget(self.preview, 1)  # left half
+        layout.addLayout(info, 1)  # right half
+
+        previews.loaded.connect(lambda _: self.showMod(self.mod))
+        self.showMod()
+
+        self.description.setMinimumHeight(0)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+
+        height = 12 * self.fontMetrics().height()
+        self.preview.setFixedSize(height * 16 // 9, height)  # 16:9
+        layout.setAlignment(self.preview, Qt.AlignmentFlag.AlignTop)
+        self.description.setMinimumHeight(3 * self.fontMetrics().height())
+
+    # override
+    def hasHeightForWidth(self):
+        # otherwise the wrapped byline makes the card lower than its preview
+        return False
+
+    def showMod(self, mod=None):
         self.mod = mod
         self.setTitle(mod.name if mod else "No mod selected")
-        parts = [f"by {mod.author}" if mod.author else "", mod.category] if mod else []
-        self.byline.setText(" · ".join(filter(None, parts)))
+        self.byline.setText(self.bylineText(mod) if mod else "")
         self.preview.setPixmap(self.previews.get(mod) if mod else None)
         # plain text: the server's description is never treated as markup
         text = (mod.desc or "") if mod else ""
         if text != self.description.toPlainText():
             self.description.setPlainText(text)  # unchanged text keeps the scroll position
+
+    @staticmethod
+    def bylineText(mod):
+        # everything from the server is escaped, only web links are clickable
+        authors = []
+        for name, url in mod.authors:
+            if url.startswith(("https://", "http://")):
+                authors.append(f'<a href="{escape(url)}" style="color: #ffd84a">{escape(name)}</a>')
+            else:
+                authors.append(escape(name))
+        parts = ["by " + ", ".join(authors) if authors else "", escape(mod.categories)]
+        return " · ".join(filter(None, parts))
 
 
 MODS_DB_URL = "https://202.71.13.177:8080/modsDB.xml"
@@ -326,22 +378,29 @@ MODS_DB_URL = "https://202.71.13.177:8080/modsDB.xml"
 class ProgressWindow(QDialog):
     """Progress of a background operation. Closing it only asks to cancel."""
 
-    canceled = pyqtSignal()
+    canceled = pyqtSignal()  # member of class, not instance
 
     def __init__(self, parent):
         super().__init__(parent)
-        self.setWindowTitle("Please wait")
-        self.setWindowModality(Qt.WindowModality.WindowModal)
         self.label = QLabel(self)
         self.bar = QProgressBar(self)
+
+        layout = QVBoxLayout(self)
         cancel = QPushButton("Cancel", self)
+
+        # Setting up progress window
+        self.setWindowTitle("Please wait")
+        self.setWindowModality(Qt.WindowModality.WindowModal)
+
         cancel.setAutoDefault(False)
         cancel.clicked.connect(self.reject)
-        layout = QVBoxLayout(self)
+
         layout.addWidget(self.label)
         layout.addWidget(self.bar)
         layout.addWidget(cancel, alignment=Qt.AlignmentFlag.AlignRight)
+
         self.setFixedSize(360, self.sizeHint().height())
+
         # short operations finish before the window appears
         self.delay = QTimer(self, singleShot=True, interval=300)
         self.delay.timeout.connect(self.show)
@@ -384,13 +443,7 @@ class GemnodModManager(object):
 
         # Below the game folder: tabbed tools on the left, mod card and jog dial on the right
         self.mainSplitter = QSplitter(self.sectionsSplitter)
-        self.toolContainer = QWidget(self.mainSplitter)
-        self.toolLayout = QHBoxLayout(self.toolContainer)
-        self.tabsLayout = QVBoxLayout()
-        # QStackedWidget keeps several pages in one place and shows one of them
-        self.toolStack = QStackedWidget(self.toolContainer)
-        # QButtonGroup makes the checkable tab buttons exclusive and gives them page numbers
-        self.tabButtons = QButtonGroup(self.toolContainer)
+        self.toolTabs = SectionTabs(self.mainSplitter)
 
         # Main table of managed mods and components
         self.manager = QModManager(MODS_DB_URL, parent=window)
@@ -419,16 +472,18 @@ class GemnodModManager(object):
 
         # self.managementProgress = QProgressDialog(self.parent)
 
-        self.gemnodSection = GemnodWidget(None)  # becomes a page of toolStack
+        self.gemnodSection = GemnodWidget(None)  # becomes a page of toolTabs
 
         self.menubar = QMenuBar(window)
         self.statusbar = QStatusBar(window)
 
     def setupGameRootBrowser(self):
         # Setup area of browsing game folder
+        self.gameRootBrowser.setObjectName("game_root_browser")
         self.gameRootBrowser.setupUI(QFileDialog.FileMode.Directory,
                                      QFileDialog.Option.ShowDirsOnly)
         self.gameRootBrowser.setSizePolicy(QSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed))
+        self.gameRootBrowser.pathEdit.setReadOnly(True)
         self.gameRootBrowser.setTitle("Heroes V game folder")
         self.gameRootBrowser.pathChanged.connect(self.gemnodSection.mapBrowser.browseDialog.setDirectory)
 
@@ -468,18 +523,13 @@ class GemnodModManager(object):
         # the dial takes exactly its sizeHint; this replaces setFixedWidth(220)
         self.modsJogDial.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
 
+        # qss purposes
         self.downloadInstallButton.setObjectName('downloadInstall_button')
-
         self.uninstallButton.setObjectName('uninstall_button')
-
         self.updateModButton.setObjectName('update_button')
-
         self.enableModButton.setObjectName('enable_button')
-
         self.disableModButton.setObjectName('disable_button')
-
         self.modInfoButton.setObjectName('info_button')
-
         self.reloadButton.setObjectName('reload_button')
 
         self.modsJogDial.setCentralButton(self.downloadInstallButton)
@@ -495,34 +545,25 @@ class GemnodModManager(object):
                                        self.disableModButton)
         self.modsJogDial.setSideButton(HexagonJogDial.HexagonVertex.left,
                                        self.reloadButton)
-        # the textures are already in textures_rcc
-        textures = ":/mods/operations/side-buttons/textures/"
-        self.reloadButton.setStyleSheet(
-            f"QPushButton {{ border-image: url({textures}Reload.png); }}"
-            f"QPushButton:disabled {{ border-image: url({textures}Reload-disabled.png); }}")
+
+        self.modsJogDial.setFixedSize(self.modsJogDial.sizeHint())
 
     def setupToolTabs(self):
         self.setupModsTable()
-        settings = QLabel("No settings yet", alignment=Qt.AlignmentFlag.AlignCenter)
-        pages = (("Mods", self.modsTable), ("Tools", self.gemnodSection), ("Settings", settings))
-        for number, (title, page) in enumerate(pages):
-            self.toolStack.addWidget(page)  # page numbers follow the order of adding
-            button = QPushButton(title, self.toolContainer)
-            button.setObjectName("sectionTab")  # for QSS
-            button.setCheckable(True)
-            self.tabButtons.addButton(button, number)
-            self.tabsLayout.addWidget(button)
-        self.tabsLayout.addStretch(1)  # keeps the tabs at the top
-        self.tabButtons.button(0).setChecked(True)
-        # clicked tab -> shown page
-        self.tabButtons.idClicked.connect(self.toolStack.setCurrentIndex)
-        # the card and the dial belong to mods only
-        self.toolStack.currentChanged.connect(lambda number: self.sidePanel.setVisible(number == 0))
+        settings = QLabel(text="No settings yet", alignment=Qt.AlignmentFlag.AlignCenter)
+        # The patcher is tall. Every page counts in the minimum height of the tabs,
+        # so without its own scroll area it would stretch the Mods page too
+        toolsPage = QScrollArea()
+        toolsPage.setFrameShape(QFrame.Shape.NoFrame)
+        toolsPage.setWidgetResizable(True)
+        toolsPage.setWidget(self.gemnodSection)
+        toolsPage.viewport().setAutoFillBackground(False)
+        self.gemnodSection.setAutoFillBackground(False)
 
-        self.toolLayout.setContentsMargins(0, 0, 0, 0)
-        self.toolLayout.setSpacing(0)  # tabs touch their page
-        self.toolLayout.addLayout(self.tabsLayout)
-        self.toolLayout.addWidget(self.toolStack, 1)
+        for title, page in (("", self.modsTable), ("", toolsPage), ("", settings)):
+            self.toolTabs.addTab(page, title)
+        # the card and the dial belong to mods only
+        self.toolTabs.currentChanged.connect(lambda number: self.sidePanel.setVisible(number == 0))
 
     def setupSidePanel(self):
         self.setupModsJogDial()
@@ -531,13 +572,15 @@ class GemnodModManager(object):
         dialRow.addStretch(1)
         dialRow.addWidget(self.modsJogDial)
         self.sideLayout.setContentsMargins(0, 0, 0, 0)
-        self.sideLayout.addWidget(self.modCard, 1)  # the card gets all the free height
+
+        self.sideLayout.addWidget(self.modCard)
+        self.sideLayout.addStretch(1)
         self.sideLayout.addLayout(dialRow)
 
     def setupMainSection(self):
         self.setupToolTabs()
         self.setupSidePanel()
-        self.mainSplitter.addWidget(self.toolContainer)
+        self.mainSplitter.addWidget(self.toolTabs)
         self.mainSplitter.addWidget(self.sidePanel)
         self.mainSplitter.setChildrenCollapsible(False)
         # equal shares of extra width
@@ -629,7 +672,7 @@ class GemnodModManager(object):
     def setupUi(self):
         # Setup Main Window
         #
-        self.parent.resize(1200, 600)
+        # self.parent.resize(1200, 600)
 
         # Setup contents scroll area
         self.scrollArea.setFrameShape(QFrame.Shape.NoFrame)
@@ -689,5 +732,5 @@ if __name__ == "__main__":
     QtGui.QFontDatabase.addApplicationFont(":/common/fonts/fonts/Monotype-Corsiva-Bold.ttf")
     ui = GemnodModManager(MainWindow)
     ui.setupUi()
-    MainWindow.show()
+    MainWindow.showMaximized()
     sys.exit(app.exec())

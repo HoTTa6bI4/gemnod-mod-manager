@@ -12,6 +12,7 @@ from zipfile import ZipFile, BadZipfile
 # from src.scripts.heroes_v_file_seeker import filehash
 from xml.etree import ElementTree as ET
 from typing import Optional, Dict
+from urllib.parse import urljoin
 from hashlib import sha256
 
 
@@ -282,18 +283,17 @@ class ModVersion:
 
 class SupportedMod:
 
-    def __init__(self, versions: list[ModVersion],
-                 name: str = '', description: str = '', homepage: str = '',
-                 category: str = '', author: str = '', preview_url: str = '', preview_hash: str = ''):
+    def __init__(self, versions: list[ModVersion], categories: list[str],
+                 authors: list[tuple], previews: list[str],
+                 name: str = '', description: str = '', homepage: str = ''):
         self.versions = versions
         self.name = name
         self.desc = description
         self.home_page = homepage
         # shown in the table and the card; all optional, so an old modsDB.xml still loads
-        self.category = category
-        self.author = author
-        self.preview_url = preview_url
-        self.preview_hash = preview_hash.lower()
+        self.categories = categories
+        self.authors = authors  # ((name, url), ...), url may be empty
+        self.previews = previews
 
     def getAllVersions(self):
         return self.versions
@@ -444,18 +444,25 @@ class ModManager:
                     raise ManagementError(str(err)) from err
                 else:
                     for mod_info in db_root.findall("ModInfo"):
+
                         name = mod_info.attrib.get('name')
                         desc = mod_info.find('DetailedDesc').text
-                        # info = mod_info.find('Category').text
-                        # author = mod_info.find('Author').text
-                        # preview = mod_info.find('Preview').attrib.get('url')
                         home_page = mod_info.find('HomePage').attrib.get('url')
-                        preview = mod_info.find('Preview')  # back compatibility,
-                        # todo: replace normally
-                        preview = {} if preview is None else preview.attrib
-                        mod = SupportedMod([], name, desc, home_page,
-                                           mod_info.findtext('Category', ''), mod_info.findtext('Author', ''),
-                                           preview.get('url', ''), preview.get('sha256', ''))
+                        categories = []
+                        authors = []
+                        thumbnail_images = []
+                        for category in mod_info.findall('Categories/Item'):
+                            categories.append(category.text)
+                        for author in mod_info.findall('Authors/Item'):
+                            authors.append((author.text, author.get('url', '')))
+                        for image in mod_info.findall('ThumbnailImages/Item'):
+                            url = image.get('url', '')
+                            if not "://" in url:
+                                url = urljoin(self.url, url)
+                            thumbnail_images.append(url)
+
+                        mod = SupportedMod(versions=[], categories=categories, authors=authors,
+                                           previews=thumbnail_images, name=name, description=desc, homepage=home_page)
                         for version in mod_info.findall("Versions/Version"):
                             vname = version.attrib.get("v")
                             download_url = version.find("Download").attrib.get("url")

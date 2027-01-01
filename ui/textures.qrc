@@ -80,4 +80,12 @@
   <qresource prefix="mods/jog-dial">
     <file>../textures/JogDial.png</file>
   </qresource>
+  <qresource prefix="tabs">
+    <file>../textures/ModsTab.png</file>
+    <file>../textures/ModsTab-disabled.png</file>
+    <file>../textures/SettingsTab.png</file>
+    <file>../textures/SettingsTab-disabled.png</file>
+    <file>../textures/ToolsTab.png</file>
+    <file>../textures/ToolsTab-disabled.png</file>
+  </qresource>
 </RCC>
