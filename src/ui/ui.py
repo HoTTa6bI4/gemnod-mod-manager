@@ -12,7 +12,7 @@ from PyQt6 import QtGui
 from PyQt6.QtCore import *
 from PyQt6.QtWidgets import *
 
-from src.ui.qt_mods_manager import QModManager, ModsTableModel, VersionsDelegate, ModRole
+from src.ui.qt_mods_manager import QModManager, ModsTableModel, VersionsDelegate, ModNameDelegate, ModRole
 
 import sys
 from pathlib import Path
@@ -263,6 +263,63 @@ class GemnodWidget(AzureGroupBox):
         self.log.append(f"> {message}")
 
 
+class PreviewLabel(QWidget):
+    """Picture scaled to the widget with its proportions kept. A QLabel cannot shrink its pixmap."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.pixmap = None
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+
+    def setPixmap(self, pixmap):
+        self.pixmap = pixmap
+        self.update()
+
+    def sizeHint(self):
+        return QSize(320, 180)  # 16:9, only a hint for the layout
+
+    def paintEvent(self, event):
+        painter = QtGui.QPainter(self)
+        if self.pixmap is None:
+            painter.setPen(self.palette().color(QtGui.QPalette.ColorRole.WindowText))
+            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "No preview")
+            return
+        size = self.pixmap.size().scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio)
+        target = QRect(QPoint(), size)
+        target.moveCenter(self.rect().center())
+        painter.setRenderHint(QtGui.QPainter.RenderHint.SmoothPixmapTransform)
+        painter.drawPixmap(target, self.pixmap)
+
+
+class ModCard(AzureGroupBox):
+    """Preview, author, category and description of the selected mod."""
+
+    def __init__(self, previews, parent=None):
+        super().__init__(parent)
+        self.previews = previews
+        self.mod = None
+        self.preview = PreviewLabel(self)
+        self.byline = QLabel(self)
+        self.description = QTextBrowser(self)
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.preview, 1)
+        layout.addWidget(self.byline)
+        layout.addWidget(self.description, 1)
+        previews.loaded.connect(lambda _: self.showMod(self.mod))
+        self.showMod(None)
+
+    def showMod(self, mod):
+        self.mod = mod
+        self.setTitle(mod.name if mod else "No mod selected")
+        parts = [f"by {mod.author}" if mod.author else "", mod.category] if mod else []
+        self.byline.setText(" · ".join(filter(None, parts)))
+        self.preview.setPixmap(self.previews.get(mod) if mod else None)
+        # plain text: the server's description is never treated as markup
+        text = (mod.desc or "") if mod else ""
+        if text != self.description.toPlainText():
+            self.description.setPlainText(text)  # unchanged text keeps the scroll position
+
+
 MODS_DB_URL = "https://202.71.13.177:8080/modsDB.xml"
 
 
@@ -325,21 +382,28 @@ class GemnodModManager(object):
         # Text edit with file mode to choose Heroes V root (installation) folder
         self.gameRootBrowser = PathBrowser(self.sectionsSplitter)
 
-        self.modsContainer = QWidget(self.sectionsSplitter)
-        self.modsContainerLayout = QVBoxLayout(self.modsContainer)
-        self.modsAndJogDialSplitter = QSplitter(self.modsContainer)
+        # Below the game folder: tabbed tools on the left, mod card and jog dial on the right
+        self.mainSplitter = QSplitter(self.sectionsSplitter)
+        self.toolContainer = QWidget(self.mainSplitter)
+        self.toolLayout = QHBoxLayout(self.toolContainer)
+        self.tabsLayout = QVBoxLayout()
+        # QStackedWidget keeps several pages in one place and shows one of them
+        self.toolStack = QStackedWidget(self.toolContainer)
+        # QButtonGroup makes the checkable tab buttons exclusive and gives them page numbers
+        self.tabButtons = QButtonGroup(self.toolContainer)
 
         # Main table of managed mods and components
         self.manager = QModManager(MODS_DB_URL, parent=window)
         self.modsModel = ModsTableModel(self.manager, window)
         self.modsProxy = QSortFilterProxyModel(window)
         self.modsProxy.setSourceModel(self.modsModel)
-        self.modsTable = QTableView(self.modsAndJogDialSplitter)
+        self.modsTable = QTableView()
 
         # Jog dial for operations on mods from table
-        self.jogDialContainer = QWidget(self.modsAndJogDialSplitter)
-        self.jogDialLayout = QVBoxLayout(self.jogDialContainer)
-        self.modsJogDial = HexagonJogDial(self.jogDialContainer,
+        self.sidePanel = QWidget(self.mainSplitter)
+        self.sideLayout = QVBoxLayout(self.sidePanel)
+        self.modCard = ModCard(self.modsModel.previews, self.sidePanel)
+        self.modsJogDial = HexagonJogDial(self.sidePanel,
                                           smallestRadius=28.,
                                           biggestRadius=40.,
                                           innerDistance=77.,
@@ -351,10 +415,11 @@ class GemnodModManager(object):
         self.enableModButton = QPushButton(self.modsJogDial)
         self.disableModButton = QPushButton(self.modsJogDial)
         self.modInfoButton = QPushButton(self.modsJogDial)
+        self.reloadButton = QPushButton(self.modsJogDial)  # fills the empty left slot
 
         # self.managementProgress = QProgressDialog(self.parent)
 
-        self.gemnodSection = GemnodWidget(self.sectionsSplitter)
+        self.gemnodSection = GemnodWidget(None)  # becomes a page of toolStack
 
         self.menubar = QMenuBar(window)
         self.statusbar = QStatusBar(window)
@@ -378,6 +443,12 @@ class GemnodModManager(object):
 
         self.modsTable.setModel(self.modsProxy)
         self.modsTable.setItemDelegateForColumn(1, VersionsDelegate(self.modsTable))
+        self.modsTable.setItemDelegateForColumn(0, ModNameDelegate(self.modsTable))
+        self.modsTable.setIconSize(QSize(80, 45))  # thumbnails
+        # rows follow the two-line names and the thumbnails
+        self.modsTable.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        # open the version list by a single click
+        self.modsTable.clicked.connect(lambda i: self.modsTable.edit(i) if i.column() == 1 else None)
         self.modsTable.setSortingEnabled(True)
         self.modsTable.sortByColumn(0, Qt.SortOrder.AscendingOrder)
 
@@ -388,16 +459,14 @@ class GemnodModManager(object):
         header.setStretchLastSection(False)
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         for column in (1, 2):
-            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
-            self.modsTable.setColumnWidth(column, 180)
+            # no pixel widths: the column is as wide as its text
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
         self.modsTable.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
     def setupModsJogDial(self):
 
-        self.jogDialLayout.setContentsMargins(0, 0, 0, 0)
-        self.jogDialLayout.setSpacing(0)
-        self.jogDialLayout.addWidget(self.modsJogDial)
-        self.jogDialLayout.addStretch(1)
+        # the dial takes exactly its sizeHint; this replaces setFixedWidth(220)
+        self.modsJogDial.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
 
         self.downloadInstallButton.setObjectName('downloadInstall_button')
 
@@ -411,6 +480,8 @@ class GemnodModManager(object):
 
         self.modInfoButton.setObjectName('info_button')
 
+        self.reloadButton.setObjectName('reload_button')
+
         self.modsJogDial.setCentralButton(self.downloadInstallButton)
         self.modsJogDial.setSideButton(HexagonJogDial.HexagonVertex.topLeft,
                                        self.updateModButton)
@@ -422,23 +493,56 @@ class GemnodModManager(object):
                                        self.uninstallButton)
         self.modsJogDial.setSideButton(HexagonJogDial.HexagonVertex.bottomRight,
                                        self.disableModButton)
+        self.modsJogDial.setSideButton(HexagonJogDial.HexagonVertex.left,
+                                       self.reloadButton)
+        # the textures are already in textures_rcc
+        textures = ":/mods/operations/side-buttons/textures/"
+        self.reloadButton.setStyleSheet(
+            f"QPushButton {{ border-image: url({textures}Reload.png); }}"
+            f"QPushButton:disabled {{ border-image: url({textures}Reload-disabled.png); }}")
 
-    def setupModsSection(self):
-        # Setup mods + buttons container
-        self.modsContainerLayout.setContentsMargins(0, 0, 0, 0)
-        self.modsContainerLayout.addWidget(self.modsAndJogDialSplitter)
-
+    def setupToolTabs(self):
         self.setupModsTable()
+        settings = QLabel("No settings yet", alignment=Qt.AlignmentFlag.AlignCenter)
+        pages = (("Mods", self.modsTable), ("Tools", self.gemnodSection), ("Settings", settings))
+        for number, (title, page) in enumerate(pages):
+            self.toolStack.addWidget(page)  # page numbers follow the order of adding
+            button = QPushButton(title, self.toolContainer)
+            button.setObjectName("sectionTab")  # for QSS
+            button.setCheckable(True)
+            self.tabButtons.addButton(button, number)
+            self.tabsLayout.addWidget(button)
+        self.tabsLayout.addStretch(1)  # keeps the tabs at the top
+        self.tabButtons.button(0).setChecked(True)
+        # clicked tab -> shown page
+        self.tabButtons.idClicked.connect(self.toolStack.setCurrentIndex)
+        # the card and the dial belong to mods only
+        self.toolStack.currentChanged.connect(lambda number: self.sidePanel.setVisible(number == 0))
+
+        self.toolLayout.setContentsMargins(0, 0, 0, 0)
+        self.toolLayout.setSpacing(0)  # tabs touch their page
+        self.toolLayout.addLayout(self.tabsLayout)
+        self.toolLayout.addWidget(self.toolStack, 1)
+
+    def setupSidePanel(self):
         self.setupModsJogDial()
+        # the stretch pushes the dial into the right corner
+        dialRow = QHBoxLayout()
+        dialRow.addStretch(1)
+        dialRow.addWidget(self.modsJogDial)
+        self.sideLayout.setContentsMargins(0, 0, 0, 0)
+        self.sideLayout.addWidget(self.modCard, 1)  # the card gets all the free height
+        self.sideLayout.addLayout(dialRow)
 
-        # Setup splitter between buttons group and mods table
-        self.modsAndJogDialSplitter.setOrientation(Qt.Orientation.Horizontal)
-        self.modsAndJogDialSplitter.setChildrenCollapsible(True)
-        self.modsAndJogDialSplitter.addWidget(self.modsTable)
-        self.modsAndJogDialSplitter.addWidget(self.jogDialContainer)
-        # self.modsAndJogDialSplitter.setSizes([self.parent.width(), 220])
-
-        self.jogDialContainer.setFixedWidth(220)  # self.modsJogDial.sizeHint().width())
+    def setupMainSection(self):
+        self.setupToolTabs()
+        self.setupSidePanel()
+        self.mainSplitter.addWidget(self.toolContainer)
+        self.mainSplitter.addWidget(self.sidePanel)
+        self.mainSplitter.setChildrenCollapsible(False)
+        # equal shares of extra width
+        self.mainSplitter.setStretchFactor(0, 1)
+        self.mainSplitter.setStretchFactor(1, 1)
 
     def selectedMod(self):
         rows = self.modsTable.selectionModel().selectedRows()
@@ -446,6 +550,8 @@ class GemnodModManager(object):
 
     def updateButtons(self):
         mod = self.selectedMod()
+        self.modCard.showMod(mod)
+        self.reloadButton.setEnabled(not self.manager.busy)
         ready = mod is not None and not self.manager.busy and bool(self.manager.game_mods_folder)
         installed = mod.getInstalledVersion() if ready else None
         chosen = self.modsModel.chosenVersion(mod) if ready else None
@@ -474,7 +580,8 @@ class GemnodModManager(object):
                              (self.updateModButton, "Update to the latest version"),
                              (self.enableModButton, "Enable the mod"),
                              (self.disableModButton, "Disable the mod"),
-                             (self.modInfoButton, "Open the mod's home page")):
+                             (self.modInfoButton, "Open the mod's home page"),
+                             (self.reloadButton, "Reload the mods list (F5)")):
             button.setToolTip(text)
 
     def onBusyChanged(self, busy):
@@ -490,6 +597,7 @@ class GemnodModManager(object):
 
     def setupConnections(self):
         manager = self.manager
+        self.reloadButton.clicked.connect(manager.load)
         self.progressWindow = ProgressWindow(self.parent)
         manager.busyChanged.connect(self.progressWindow.setBusy)
         manager.progressChanged.connect(self.progressWindow.setProgress)
@@ -529,7 +637,6 @@ class GemnodModManager(object):
 
         # Setup area of gemnod map patcher
         self.gemnodSection.setTitle("GEMNOD effects creator")
-        self.gemnodSection.hide()
 
         # Setup contents splitter in scroll area
         self.sectionsSplitter.setOrientation(Qt.Orientation.Vertical)
@@ -537,7 +644,7 @@ class GemnodModManager(object):
         self.sectionsSplitter.setSizePolicy(QSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding))
 
         self.setupGameRootBrowser()
-        self.setupModsSection()
+        self.setupMainSection()
         # print(self.modsContainer.width())
         # total_width = self.modsContainer.minimumSizeHint().width()
         # jogDial_width = self.modsButtonsGroup.sizeHint().width()

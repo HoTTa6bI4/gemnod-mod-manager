@@ -1,6 +1,10 @@
 import threading
+from hashlib import sha256
+from pathlib import Path
 
+import requests
 from PyQt6.QtCore import *
+from PyQt6.QtGui import QColor, QPixmap
 from PyQt6.QtWidgets import *
 
 from src.scripts.mods_manager import ModManager, SupportedMod, Progress
@@ -98,10 +102,51 @@ class QModManager(QObject, ModManager):
         self.busyChanged.emit(False)
 
 
+CA_FILE = str(Path(__file__).resolve().parents[1] / "scripts" / "ca.pem")
+
+
+class PreviewLoader(QObject):
+    """Downloads previews in background threads; the table and the card share its cache."""
+
+    loaded = pyqtSignal(str)
+    _received = pyqtSignal(str, bytes)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.cache: dict[str, QPixmap | None] = {}
+        self._received.connect(self._store)
+
+    def get(self, mod):
+        url = mod.preview_url
+        # without a hash the picture cannot be verified, so it is not loaded at all
+        if not url or not mod.preview_hash:
+            return None
+        if url not in self.cache:
+            self.cache[url] = None  # requested once per run
+            threading.Thread(target=self._download, args=(url, mod.preview_hash), daemon=True).start()
+        return self.cache[url]
+
+    def _download(self, url, digest):
+        try:
+            response = requests.get(url, verify=CA_FILE, timeout=10, allow_redirects=False)
+        except requests.RequestException as err:
+            print(f"Preview request failed: {err}")
+            return
+        if response.status_code == 200 and sha256(response.content).hexdigest() == digest:
+            self._received.emit(url, response.content)
+
+    def _store(self, url, data):
+        # QPixmap may be created only in the GUI thread
+        pixmap = QPixmap()
+        if pixmap.loadFromData(data):
+            self.cache[url] = pixmap
+            self.loaded.emit(url)
+
+
 class ModsTableModel(QAbstractTableModel):
     """A row is a SupportedMod; the only own state is the version chosen by the user."""
 
-    HEADERS = ("Modpack", "Version", "Latest version")
+    HEADERS = ("Modpack", "Version", "Status")
 
     def __init__(self, manager: QModManager, parent=None):
         super().__init__(parent)
@@ -109,6 +154,13 @@ class ModsTableModel(QAbstractTableModel):
         self.mods: list[SupportedMod] = []
         self.chosen: dict[str, str] = {}
         manager.modsChanged.connect(self.refresh)
+        self.previews = PreviewLoader(self)
+        self.previews.loaded.connect(self._onPreview)
+
+    def _onPreview(self, url):
+        for row, mod in enumerate(self.mods):
+            if mod.preview_url == url:
+                self.dataChanged.emit(self.index(row, 0), self.index(row, 0))
 
     def refresh(self):
         mods = list(self.manager.getAllMods().values())
@@ -137,6 +189,19 @@ class ModsTableModel(QAbstractTableModel):
             return mod.getVersion(self.chosen[mod.name])
         return mod.getInstalledVersion() or (mod.versions[0] if mod.versions else None)
 
+    def statusText(self, mod):
+        installed = mod.getInstalledVersion()
+        if installed is None:
+            return ""
+        elif self.chosenVersion(mod) is not installed:
+            return f"Installed: {installed.name}"
+        elif not installed.isEnabled():
+            return "Disabled"
+        elif installed is not mod.getLatestVersion():
+            return f"⇄ Update: {mod.getLatestVersion().name}"
+        else:
+            return "✓ Up to date"
+
     def data(self, index, role=Qt.ItemDataRole.DisplayRole):
         if not index.isValid():
             return None
@@ -147,23 +212,24 @@ class ModsTableModel(QAbstractTableModel):
             return [version.name for version in mod.versions]
         if role == Qt.ItemDataRole.ToolTipRole:
             return mod.desc
+        column = index.column()
+        if role == Qt.ItemDataRole.DecorationRole and column == 0:
+            return self.previews.get(mod)  # thumbnail
         if role not in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.EditRole):
             return None
 
-        column = index.column()
         if column == 0:
             return mod.name
-        if column == 2:
-            return mod.versions[0].name if mod.versions else "-"
-        chosen = self.chosenVersion(mod)
-        if role == Qt.ItemDataRole.EditRole:
-            return chosen.name if chosen else ""
-        installed = mod.getInstalledVersion()
-        if installed is None:
-            return chosen.name if chosen else "-"
-        if chosen is not installed:
-            return f"⇄ {chosen.name}"  # another version is installed
-        return f"✓ {installed.name}" if installed.isEnabled() else f"✓ {installed.name} (disabled)"
+        elif column == 1:
+            chosen = self.chosenVersion(mod)
+            if chosen:
+                return chosen.name
+            else:
+                return "" if role == Qt.ItemDataRole.EditRole else "-"
+        elif column == 2:
+            return self.statusText(mod)
+        else:
+            return None
 
     def flags(self, index):
         flags = super().flags(index)
@@ -175,17 +241,48 @@ class ModsTableModel(QAbstractTableModel):
         if role != Qt.ItemDataRole.EditRole or index.column() != 1 or not value:
             return False
         self.chosen[self.mods[index.row()].name] = value
-        self.dataChanged.emit(index, index)
+        # dataChanged signal tells a rectangle area changed
+        # first parameter is top left corner, second - bottom right
+        # so
+        self.dataChanged.emit(index, index.siblingAtColumn(2))  # Status depends on it
         return True
+
+
+class ModNameDelegate(QStyledItemDelegate):
+    """Category as a second line. Only painted, so sorting still uses the name."""
+
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        category = index.data(ModRole).category
+        if category:
+            option.text += "\u2028" + category  # line separator understood by item views
 
 
 class VersionsDelegate(QStyledItemDelegate):
     """Combo box with the versions of the mod in the edited row."""
 
+    ARROW = "\u25be "
+
+    def paint(self, painter, option, index):
+        super().paint(painter, option, index)
+        # the arrow tells that the version can be chosen before the editor is open
+        if index.flags() & Qt.ItemFlag.ItemIsEditable:
+            painter.save()
+            painter.setPen(QColor("#ffd84a"))
+            painter.drawText(option.rect, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, self.ARROW)
+            painter.restore()
+
+    def sizeHint(self, option, index):
+        size = super().sizeHint(option, index)
+        # room for the arrow, so ResizeToContents does not overlap it with the text
+        size.setWidth(size.width() + 2 * option.fontMetrics.horizontalAdvance(self.ARROW))
+        return size
+
     def createEditor(self, parent, option, index):
         combo = QComboBox(parent)
         combo.addItems(index.data(VersionsRole))
         combo.activated.connect(lambda _: self._finish(combo))
+        QTimer.singleShot(0, combo.showPopup)  # one click opens the list
         return combo
 
     def setEditorData(self, editor, index):

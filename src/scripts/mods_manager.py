@@ -283,11 +283,17 @@ class ModVersion:
 class SupportedMod:
 
     def __init__(self, versions: list[ModVersion],
-                 name: str = '', description: str = '', homepage: str = ''):
+                 name: str = '', description: str = '', homepage: str = '',
+                 category: str = '', author: str = '', preview_url: str = '', preview_hash: str = ''):
         self.versions = versions
         self.name = name
         self.desc = description
         self.home_page = homepage
+        # shown in the table and the card; all optional, so an old modsDB.xml still loads
+        self.category = category
+        self.author = author
+        self.preview_url = preview_url
+        self.preview_hash = preview_hash.lower()
 
     def getAllVersions(self):
         return self.versions
@@ -440,8 +446,16 @@ class ModManager:
                     for mod_info in db_root.findall("ModInfo"):
                         name = mod_info.attrib.get('name')
                         desc = mod_info.find('DetailedDesc').text
+                        # info = mod_info.find('Category').text
+                        # author = mod_info.find('Author').text
+                        # preview = mod_info.find('Preview').attrib.get('url')
                         home_page = mod_info.find('HomePage').attrib.get('url')
-                        mod = SupportedMod([], name, desc, home_page)
+                        preview = mod_info.find('Preview')  # back compatibility,
+                        # todo: replace normally
+                        preview = {} if preview is None else preview.attrib
+                        mod = SupportedMod([], name, desc, home_page,
+                                           mod_info.findtext('Category', ''), mod_info.findtext('Author', ''),
+                                           preview.get('url', ''), preview.get('sha256', ''))
                         for version in mod_info.findall("Versions/Version"):
                             vname = version.attrib.get("v")
                             download_url = version.find("Download").attrib.get("url")
