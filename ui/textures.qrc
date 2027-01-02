@@ -61,14 +61,21 @@
   </qresource>
   <qresource prefix="mods/operations/central-button">
     <file>../textures/DownloadAndInstall.png</file>
-    <file>../textures/Uninstall.png</file>
+    <file>../textures/DownloadAndInstall-disabled.png</file>
   </qresource>
   <qresource prefix="mods/operations/side-buttons">
     <file>../textures/Enable.png</file>
+    <file>../textures/Enable-disabled.png</file>
     <file>../textures/Disable.png</file>
+    <file>../textures/Disable-disabled.png</file>
     <file>../textures/Update.png</file>
+    <file>../textures/Update-disabled.png</file>
     <file>../textures/Reload.png</file>
+    <file>../textures/Reload-disabled.png</file>
     <file>../textures/Info.png</file>
+    <file>../textures/Info-disabled.png</file>
+    <file>../textures/Uninstall_new.png</file>
+    <file>../textures/Uninstall-disabled.png</file>
   </qresource>
   <qresource prefix="mods/jog-dial">
     <file>../textures/JogDial.png</file>

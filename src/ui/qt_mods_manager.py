@@ -161,8 +161,9 @@ class ModsTableModel(QAbstractTableModel):
         installed = mod.getInstalledVersion()
         if installed is None:
             return chosen.name if chosen else "-"
-        text = f"✓ {installed.name}" if installed.isEnabled() else f"✓ {installed.name} (disabled)"
-        return text if chosen is installed else f"{text} → {chosen.name}"
+        if chosen is not installed:
+            return f"⇄ {chosen.name}"  # another version is installed
+        return f"✓ {installed.name}" if installed.isEnabled() else f"✓ {installed.name} (disabled)"
 
     def flags(self, index):
         flags = super().flags(index)

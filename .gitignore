@@ -2,9 +2,12 @@
 .vs/
 .idea/
 /index/
+build/
+dist/
+*.spec
 **/__pycache__/
 #/textures/
 /raw_textures/
 #/fonts/
-/ui/
+#/ui/
 /src/generated/
