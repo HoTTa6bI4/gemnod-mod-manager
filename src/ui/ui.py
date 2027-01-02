@@ -272,44 +272,75 @@ class SectionTabs(QTabWidget):
         self.setObjectName("sectionTabs")
 
 
-class PreviewLabel(QWidget):
-    """Picture scaled to the widget with its proportions kept. A QLabel cannot shrink its pixmap."""
+class ThumbnailSlideshow(QWidget):
+    """Shows the pictures one after another with a cross-fade, proportions kept."""
+
+    INTERVAL_MS = 6000  # time between changes
+    FADE_MS = 4000
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.pixmap = None
-        # Ignored: the preview may shrink, so the card does not force the window to scroll
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
+        self.pixmaps = []
+        self.current = 0
+        self.previous = None  # the picture fading out
+        # goes from 0 to 1 while the next picture appears
+        self.fade = QVariantAnimation(self, startValue=0.0, endValue=1.0, duration=self.FADE_MS)
+        self.fade.valueChanged.connect(lambda _: self.update())
+        self.fade.finished.connect(self._endFade)
+        self.timer = QTimer(self, interval=self.INTERVAL_MS)
+        self.timer.timeout.connect(self._next)
 
-    def setPixmap(self, pixmap):
-        self.pixmap = pixmap
+    def setPixmaps(self, pixmaps):
+        # the same list again (another image was loaded) must not restart the show
+        if [p.cacheKey() for p in pixmaps] == [p.cacheKey() for p in self.pixmaps]:
+            return
+        self.fade.stop()
+        self.pixmaps = pixmaps
+        self.current, self.previous = 0, None
+        if len(pixmaps) > 1:
+            self.timer.start()
+        else:
+            self.timer.stop()
         self.update()
 
-    def sizeHint(self):
-        return QSize(320, 180)  # 16:9, only a hint for the layout
+    def _next(self):
+        if not self.isVisible():
+            return
+        self.previous = self.pixmaps[self.current]
+        self.current = (self.current + 1) % len(self.pixmaps)
+        self.fade.start()
+
+    def _endFade(self):
+        self.previous = None
+        self.update()
+
+    def _draw(self, painter, pixmap, opacity):
+        target = QRect(QPoint(), pixmap.size().scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio))
+        target.moveCenter(self.rect().center())
+        painter.setOpacity(opacity)
+        painter.drawPixmap(target, pixmap)
 
     def paintEvent(self, event):
-        painter = QtGui.QPainter(self)
-        if self.pixmap is None:
-            painter.setPen(self.palette().color(QtGui.QPalette.ColorRole.WindowText))
-            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "No preview")
+        if not self.pixmaps:
             return
-        size = self.pixmap.size().scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio)
-        target = QRect(QPoint(), size)
-        target.moveCenter(self.rect().center())
+        painter = QtGui.QPainter(self)
         painter.setRenderHint(QtGui.QPainter.RenderHint.SmoothPixmapTransform)
-        painter.drawPixmap(target, self.pixmap)
+        progress = 1.0
+        if self.previous is not None:
+            progress = float(self.fade.currentValue() or 0.0)
+            self._draw(painter, self.previous, 1.0 - progress)
+        self._draw(painter, self.pixmaps[self.current], progress)
 
 
 class ModCard(AzureGroupBox):
-    """Preview, author, category and description of the selected mod."""
+    """Pictures, authors, categories and description of the selected mod."""
 
-    def __init__(self, previews, parent=None):
+    def __init__(self, thumbnails, parent=None):
         super().__init__(parent)
 
-        self.previews = previews
+        self.thumbnails = thumbnails  # ThumbnailLoader
         self.mod = None
-        self.preview = PreviewLabel(self)
+        self.slideshow = ThumbnailSlideshow(self)
         self.byline = QLabel(self)
         self.description = QTextEdit(self)
 
@@ -330,30 +361,43 @@ class ModCard(AzureGroupBox):
 
         info.addWidget(self.byline)  # authors and category
         info.addWidget(self.description, 1)
-        layout.addWidget(self.preview, 1)  # left half
+        layout.addWidget(self.slideshow, 1)  # left half
         layout.addLayout(info, 1)  # right half
 
-        previews.loaded.connect(lambda _: self.showMod(self.mod))
-        self.showMod()
+        thumbnails.loaded.connect(lambda _: self.showMod(self.mod))
 
         self.description.setMinimumHeight(0)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
 
         height = 12 * self.fontMetrics().height()
-        self.preview.setFixedSize(height * 16 // 9, height)  # 16:9
-        layout.setAlignment(self.preview, Qt.AlignmentFlag.AlignTop)
-        self.description.setMinimumHeight(3 * self.fontMetrics().height())
+        self.slideshow.setFixedSize(height * 16 // 9, height)  # 16:9
+        layout.setAlignment(self.slideshow, Qt.AlignmentFlag.AlignTop)
+        self.showMod()  # after the slideshow has its size
 
     # override
     def hasHeightForWidth(self):
         # otherwise the wrapped byline makes the card lower than its preview
         return False
 
+    def sizeHint(self):
+        # the description's size policy ignores its hint, but its minimum height must count
+        return super().sizeHint().expandedTo(self.minimumSizeHint())
+
     def showMod(self, mod=None):
         self.mod = mod
         self.setTitle(mod.name if mod else "No mod selected")
         self.byline.setText(self.bylineText(mod) if mod else "")
-        self.preview.setPixmap(self.previews.get(mod) if mod else None)
+        urls = mod.thumbnail_images if mod else []
+        # only loaded pictures take part; without any the slideshow is not shown at all
+        pixmaps = [p for p in map(self.thumbnails.get, urls) if p is not None]
+        self.slideshow.setPixmaps(pixmaps)
+        self.slideshow.setVisible(bool(pixmaps))
+        # without pictures the text takes their height, so the card does not collapse
+        lines = 3 * self.fontMetrics().height()
+        rest = self.slideshow.height() - self.byline.sizeHint().height() - self.layout().spacing()
+        self.description.setMinimumHeight(lines if pixmaps else max(lines, rest))
+        self.layout().activate()  # recompute now, then tell the side panel
+        self.updateGeometry()
         # plain text: the server's description is never treated as markup
         text = (mod.desc or "") if mod else ""
         if text != self.description.toPlainText():
@@ -364,12 +408,15 @@ class ModCard(AzureGroupBox):
         # everything from the server is escaped, only web links are clickable
         authors = []
         for name, url in mod.authors:
+            name = escape(name or "")  # an empty XML item has no text
             if url.startswith(("https://", "http://")):
-                authors.append(f'<a href="{escape(url)}" style="color: #ffd84a">{escape(name)}</a>')
+                authors.append(f'<a href="{escape(url)}" style="color: #ffd84a">{name}</a>')
             else:
-                authors.append(escape(name))
-        parts = ["by " + ", ".join(authors) if authors else "", escape(mod.categories)]
-        return " · ".join(filter(None, parts))
+                authors.append(name)
+        # authors separated by commas, categories by spaces on a new line
+        lines = ["by " + ", ".join(authors) if authors else "",
+                 escape(" ".join(filter(None, mod.categories)))]
+        return "<br>".join(filter(None, lines))
 
 
 MODS_DB_URL = "https://202.71.13.177:8080/modsDB.xml"
@@ -455,7 +502,7 @@ class GemnodModManager(object):
         # Jog dial for operations on mods from table
         self.sidePanel = QWidget(self.mainSplitter)
         self.sideLayout = QVBoxLayout(self.sidePanel)
-        self.modCard = ModCard(self.modsModel.previews, self.sidePanel)
+        self.modCard = ModCard(self.modsModel.thumbnails, self.sidePanel)
         self.modsJogDial = HexagonJogDial(self.sidePanel,
                                           smallestRadius=28.,
                                           biggestRadius=40.,
@@ -476,6 +523,8 @@ class GemnodModManager(object):
 
         self.menubar = QMenuBar(window)
         self.statusbar = QStatusBar(window)
+        self.settings = QSettings(QSettings.Format.IniFormat, QSettings.Scope.UserScope,
+                                  "GEMNOD.ModManager", "settings")
 
     def setupGameRootBrowser(self):
         # Setup area of browsing game folder
@@ -483,6 +532,7 @@ class GemnodModManager(object):
         self.gameRootBrowser.setupUI(QFileDialog.FileMode.Directory,
                                      QFileDialog.Option.ShowDirsOnly)
         self.gameRootBrowser.setSizePolicy(QSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed))
+        self.gameRootBrowser.contentsLayout.setContentsMargins(8, 0, 0, 0)
         self.gameRootBrowser.pathEdit.setReadOnly(True)
         self.gameRootBrowser.setTitle("Heroes V game folder")
         self.gameRootBrowser.pathChanged.connect(self.gemnodSection.mapBrowser.browseDialog.setDirectory)
@@ -584,8 +634,11 @@ class GemnodModManager(object):
         self.mainSplitter.addWidget(self.sidePanel)
         self.mainSplitter.setChildrenCollapsible(False)
         # equal shares of extra width
-        self.mainSplitter.setStretchFactor(0, 1)
-        self.mainSplitter.setStretchFactor(1, 1)
+        # self.mainSplitter.setStretchFactor(0, 1)
+        # self.mainSplitter.setStretchFactor(1, 1)
+        self.mainSplitter.setStretchFactor(0, 2)
+        self.mainSplitter.setStretchFactor(1, 5)
+        # self.mainSplitter.setSizes([2000, 3000])
 
     def selectedMod(self):
         rows = self.modsTable.selectionModel().selectedRows()
@@ -708,8 +761,6 @@ class GemnodModManager(object):
         self.setupConnections()
         self.setupToolTips()
         # %APPDATA%/GEMNOD.ModManager/settings.ini on Windows
-        self.settings = QSettings(QSettings.Format.IniFormat, QSettings.Scope.UserScope,
-                                  "GEMNOD.ModManager", "settings")
         self.restoreModsFolder()
         self.updateButtons()
         self.manager.load()

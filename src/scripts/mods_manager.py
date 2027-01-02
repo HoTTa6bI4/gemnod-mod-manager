@@ -14,6 +14,7 @@ from xml.etree import ElementTree as ET
 from typing import Optional, Dict
 from urllib.parse import urljoin
 from hashlib import sha256
+from src.scripts.downloaders import DownloadManager
 
 
 # As will be used below, a return value that is indicating artificial internal
@@ -134,7 +135,13 @@ class ModVersion:
         self.updateState()
         if not self.isDownloaded():
             try:
-                response = requests.get(self.download_url, timeout=10, stream=True)
+                download_url = DownloadManager().resolve(self.download_url)
+
+                response = requests.get(
+                    download_url,
+                    timeout=10,
+                    stream=True
+                )
             except requests.RequestException as err:
                 print(f"Download failed: {err}")
                 raise ManagementError(DOWNLOAD_ERROR) from err
@@ -221,6 +228,7 @@ class ModVersion:
         objects_total = len(self.package_namelist)
         objects_moved = 0
         moved_packages = []
+        old_path = ""
 
         try:
             for rel_path in self.package_namelist:
@@ -284,7 +292,7 @@ class ModVersion:
 class SupportedMod:
 
     def __init__(self, versions: list[ModVersion], categories: list[str],
-                 authors: list[tuple], previews: list[str],
+                 authors: list[tuple], thumbnail_images: list[str],
                  name: str = '', description: str = '', homepage: str = ''):
         self.versions = versions
         self.name = name
@@ -293,7 +301,7 @@ class SupportedMod:
         # shown in the table and the card; all optional, so an old modsDB.xml still loads
         self.categories = categories
         self.authors = authors  # ((name, url), ...), url may be empty
-        self.previews = previews
+        self.thumbnail_images = thumbnail_images  # absolute URLs, may be empty
 
     def getAllVersions(self):
         return self.versions
@@ -462,7 +470,7 @@ class ModManager:
                             thumbnail_images.append(url)
 
                         mod = SupportedMod(versions=[], categories=categories, authors=authors,
-                                           previews=thumbnail_images, name=name, description=desc, homepage=home_page)
+                                           thumbnail_images=thumbnail_images, name=name, description=desc, homepage=home_page)
                         for version in mod_info.findall("Versions/Version"):
                             vname = version.attrib.get("v")
                             download_url = version.find("Download").attrib.get("url")

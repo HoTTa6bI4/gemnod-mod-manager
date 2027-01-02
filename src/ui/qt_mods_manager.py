@@ -1,5 +1,6 @@
 import threading
 from pathlib import Path
+from urllib.parse import urljoin
 
 import requests
 from PyQt6.QtCore import *
@@ -104,8 +105,8 @@ class QModManager(QObject, ModManager):
 CA_FILE = str(Path(__file__).resolve().parents[1] / "scripts" / "ca.pem")
 
 
-class PreviewLoader(QObject):
-    """Downloads previews in background threads; the table and the card share its cache."""
+class ThumbnailLoader(QObject):
+    """Downloads images in background threads; the table and the card share its cache."""
 
     loaded = pyqtSignal(str)
     _received = pyqtSignal(str, bytes)
@@ -115,10 +116,8 @@ class PreviewLoader(QObject):
         self.cache: dict[str, QPixmap | None] = {}
         self._received.connect(self._store)
 
-    def get(self, mod):
-        url = mod.preview_url
-        if not url:
-            return None
+    def get(self, url):
+        """The picture, or None while it is not loaded (loaded is emitted when it is)."""
         if url not in self.cache:
             self.cache[url] = None  # requested once until the list is reloaded
             threading.Thread(target=self._download, args=(url,), daemon=True).start()
@@ -128,12 +127,12 @@ class PreviewLoader(QObject):
         try:
             response = requests.get(url, verify=CA_FILE, timeout=10, allow_redirects=False)
         except requests.RequestException as err:
-            print(f"Preview request failed: {err}")
+            print(f"Image request failed: {err}")
             return
         if response.status_code == 200:
             self._received.emit(url, response.content)
         else:
-            print(f"Preview request failed: {response.status_code} {url}")
+            print(f"Image request failed: {response.status_code} {url}")
 
     def _store(self, url, data):
         # QPixmap may be created only in the GUI thread
@@ -154,18 +153,22 @@ class ModsTableModel(QAbstractTableModel):
         self.mods: list[SupportedMod] = []
         self.chosen: dict[str, str] = {}
         manager.modsChanged.connect(self.refresh)
-        self.previews = PreviewLoader(self)
-        self.previews.loaded.connect(self._onPreview)
+        self.thumbnails = ThumbnailLoader(self)
+        self.thumbnails.loaded.connect(self._onThumbnail)
+        self.default_thumbnail = urljoin(manager.url, "previews/ModDefault.png")
 
-    def _onPreview(self, url):
-        for row, mod in enumerate(self.mods):
-            if mod.preview_url == url:
-                self.dataChanged.emit(self.index(row, 0), self.index(row, 0))
+    def _onThumbnail(self, url):
+        if self.mods:
+            self.dataChanged.emit(self.index(0, 0), self.index(len(self.mods) - 1, 0))
+
+    def tableThumbnail(self, mod):
+        pixmap = self.thumbnails.get(mod.thumbnail_images[0]) if mod.thumbnail_images else None
+        return pixmap or self.thumbnails.get(self.default_thumbnail)
 
     def refresh(self):
         mods = list(self.manager.getAllMods().values())
         if mods != self.mods:
-            self.previews.cache.clear()  # reload also refreshes the pictures
+            self.thumbnails.cache.clear()  # reload also refreshes the pictures
             self.beginResetModel()
             self.mods = mods
             self.chosen.clear()
@@ -215,7 +218,7 @@ class ModsTableModel(QAbstractTableModel):
             return mod.desc
         column = index.column()
         if role == Qt.ItemDataRole.DecorationRole and column == 0:
-            return self.previews.get(mod)  # thumbnail
+            return self.tableThumbnail(mod)
         if role not in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.EditRole):
             return None
 
@@ -282,7 +285,8 @@ class ModNameDelegate(QStyledItemDelegate):
         rect.setLeft(rect.left() + self.thumb.width() + self.pad)
 
         top, bottom = QRect(rect), QRect(rect)
-        if mod.categories:
+        categories = " ".join(filter(None, mod.categories))  # the list from XML as one line
+        if categories:
             top.setBottom(rect.center().y())
             bottom.setTop(rect.center().y() + 1)
 
@@ -291,7 +295,7 @@ class ModNameDelegate(QStyledItemDelegate):
         align = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
         painter.drawText(top, align, mod.name)
 
-        if mod.categories:
+        if categories:
             small = QFont(option.font)
             if small.pixelSize() > 0:  # the size was set in px in QSS
                 small.setPixelSize(round(small.pixelSize() * 0.8))
@@ -299,7 +303,7 @@ class ModNameDelegate(QStyledItemDelegate):
                 small.setPointSizeF(small.pointSizeF() * 0.8)
             painter.setFont(small)
             painter.setPen(QColor("#cfbf9d"))
-            painter.drawText(bottom, align, mod.categories)
+            painter.drawText(bottom, align, categories)
         painter.restore()
 
     def sizeHint(self, option, index):
